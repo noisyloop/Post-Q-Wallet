@@ -4,11 +4,12 @@ import { balanceOf, useWallet } from '../state';
 import { HoldButton, ScreenHeader, Spinner } from '../components/common';
 import { TokenIcon } from '../components/icons';
 import { TokenPicker, usdOf } from '../components/TokenPicker';
-import { getChain, TOKENS, type Token } from '../../core/chains/registry';
+import { getChain, tokenKey, TOKENS, type Token } from '../../core/chains/registry';
 import { formatUnits } from 'viem';
 import { fmtAmount, fmtUsd, maxSendable, parseAmount } from '../../core/format';
 import { looksLikePoisoned, shortAddr, validateAddress } from '../../core/security';
 import { sessionSigner } from '../../core/session';
+import { feeBlocks, NetworkFeeRow, useNetworkFee } from '../components/NetworkFee';
 
 type Stage = 'form' | 'review' | 'sending' | 'done' | 'error';
 
@@ -41,6 +42,11 @@ export const Send = ({ initial, onClose }: { initial?: Token; onClose(): void })
   const blocking = warnings.filter((w) => !w.startsWith('First time'));
   const amountErr = amount === null ? (amountText ? 'Invalid amount' : '') : amount === 0n ? 'Enter an amount' : amount > bal ? 'Insufficient balance' : '';
   const canReview = addr.ok && amount !== null && amount > 0n && !amountErr;
+  const reviewing = stage === 'review' && addr.ok && !!amount;
+  const feeReq = useMemo(() => (reviewing && addr.ok && amount ? { kind: 'send' as const, token, to: addr.normalized, amount } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [reviewing, token, addr.ok && addr.normalized, amount]);
+  const fee = useNetworkFee(feeReq, feeReq ? `${tokenKey(token)}|${feeReq.to}|${amount}` : '');
 
   const submit = async () => {
     if (!addr.ok || !amount) return;
@@ -98,6 +104,7 @@ export const Send = ({ initial, onClose }: { initial?: Token; onClose(): void })
             <div><span>To</span><b className="mono">{shortAddr(addr.normalized, 8)}</b></div>
             <div><span>Network</span><b>{chain.name}</b></div>
             <div><span>From</span><b className="mono">{shortAddr(own, 6)}</b></div>
+            <NetworkFeeRow state={fee} />
           </div>
           {warnings.length > 0 && (
             <div className="warn-box">
@@ -110,7 +117,7 @@ export const Send = ({ initial, onClose }: { initial?: Token; onClose(): void })
           <div className="secure-note"><ShieldCheck size={16} /> Signed locally — your key never leaves this device</div>
         </div>
         <div className="ob-foot">
-          <HoldButton label="Hold to send" onConfirm={submit} disabled={blocking.length > 0 && !ackWarn} />
+          <HoldButton label="Hold to send" onConfirm={submit} disabled={(blocking.length > 0 && !ackWarn) || feeBlocks(fee)} />
         </div>
       </div>
     );

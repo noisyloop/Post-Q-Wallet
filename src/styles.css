@@ -436,3 +436,10 @@ button.settings-row:hover { background: var(--surface-2); }
 .result .muted svg { vertical-align: -2px; }
 .launch .swap-foot { padding-bottom: 4px; }
 .net-pill .chain-badge { position: static; border: 0; border-radius: 4px; }
+.kv > div.fee { align-items: flex-start; }
+.kv > div.fee > span { white-space: nowrap; }
+.fee-value { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
+.fee-value b { display: inline-flex; align-items: center; gap: 6px; }
+.fee-value b .muted { color: var(--muted); font-weight: 500; }
+.fee-value small { color: var(--muted); font-size: 12px; line-height: 1.35; max-width: 250px; }
+.fee-over, .fee-value small.fee-over { color: var(--red); }

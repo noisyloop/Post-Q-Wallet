@@ -13,11 +13,10 @@ import { bytesNameRecipient } from '../swap/lifiCalldata';
 import type { SwapProgress, SwapQuote } from '../swap/types';
 import type { Backend, Holding, Prices, Signer } from './types';
 import { executeLaunch } from '../launch/execute';
+import { estimateLiveFee, SOL_SWAP_OVERHEAD_LAMPORTS } from '../fees';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** SOL a Solana swap may spend beyond the swapped amount (fees, priority fees, temporary account rent). */
-export const SOL_SWAP_OVERHEAD_LAMPORTS = 50_000_000n;
 
 /**
  * Sign a bridge-supplied PSBT. Every input must be ours, external outputs
@@ -166,6 +165,8 @@ export const createLiveBackend = (): Backend => ({
     const built = await signer.withKey('bitcoin', (k) => buildBtcTx(k, utxos, [{ address: to, amount }], rate));
     return btcBroadcast(built.hex);
   },
+
+  estimateFee: estimateLiveFee,
 
   launchToken: executeLaunch,
 });

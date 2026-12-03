@@ -9,6 +9,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { base58 } from '@scure/base';
 import { getChain, lifiTokenAddress, TOKENS, tokenKey, type Token } from '../chains/registry';
 import { LIFI_DIAMOND } from '../swap/validate';
+import { SOL_SWAP_OVERHEAD_LAMPORTS } from '../fees';
 import { encodeLifiBridgeCall, encodeLifiSwapCall, NON_EVM_RECEIVER } from '../swap/lifiCalldata';
 import type { QuoteRequest, SwapProgress, SwapQuote, SwapTx } from '../swap/types';
 import type { Backend, Holding, Prices } from './types';
@@ -156,6 +157,22 @@ export const createDemoBackend = (): Backend => {
       const k = tokenKey(token);
       holdings.set(k, Math.max(0, (holdings.get(k) ?? 0) - asNumber(token, amount)));
       return fakeHash(k, getChain(token.chainId).family);
+    },
+
+    // Fixed, plausible fees so the review screens can be explored offline.
+    async estimateFee(r) {
+      await sleep(250);
+      const chainId = r.kind === 'send' ? r.token.chainId : r.quote.from.chainId;
+      const c = getChain(chainId);
+      if (c.family === 'solana') {
+        const expected = r.kind === 'swap' ? 85_000n : 5_000n;
+        return { chainId, expected, max: r.kind === 'swap' ? SOL_SWAP_OVERHEAD_LAMPORTS : expected, limit: r.kind === 'swap' ? SOL_SWAP_OVERHEAD_LAMPORTS : undefined, overLimit: false, txCount: 1 };
+      }
+      if (c.family === 'bitcoin') return { chainId, expected: 2_820n, max: 2_820n, overLimit: false, txCount: 1, note: '12 sat/vB' };
+      const approval = r.kind === 'swap' && !!r.quote.approvalAddress;
+      const gas = r.kind === 'swap' ? 260_000n + (approval ? 46_000n : 0n) : r.token.address ? 52_000n : 21_000n;
+      const perGas = c.id === 'ethereum' ? 4_000_000_000n : c.id === 'polygon' ? 40_000_000_000n : c.id === 'bsc' ? 1_000_000_000n : c.id === 'avalanche' ? 2_000_000_000n : 20_000_000n;
+      return { chainId, expected: gas * perGas, max: (gas * perGas * 3n) / 2n, limit: c.maxNetworkFee, overLimit: false, txCount: approval ? 2 : 1 };
     },
 
     async launchToken(plan, _signer, onProgress, onRecord, resume) {

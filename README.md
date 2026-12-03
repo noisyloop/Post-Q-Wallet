@@ -29,7 +29,7 @@ Routing goes through the [LI.FI](https://li.fi) aggregator, which combines bridg
 
 1. Type an amount. The wallet fetches the best route (debounced, cancellable) and shows the rate, the route, the estimated time, all fees and the minimum you'll receive.
 2. **Review swap** runs the safety checks listed below. Any failing check disables the button.
-3. Press and hold to confirm. The wallet signs locally, broadcasts, then tracks the bridge until funds arrive on the destination chain.
+3. Check the network fee on the review screen: the expected fee in the chain's coin and in USD, the worst case, and the wallet's per-transaction limit. Then press and hold to confirm. The wallet signs locally, broadcasts, then tracks the bridge until funds arrive on the destination chain.
 
 <p>
 <img src="docs/media/08-swap-quote.png" width="200"> <img src="docs/media/09-swap-review-safety-checks.png" width="200"> <img src="docs/media/10-swap-bridging.png" width="200"> <img src="docs/media/11-swap-complete.png" width="200">

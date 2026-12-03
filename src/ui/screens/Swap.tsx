@@ -10,6 +10,7 @@ import { TokenPicker, usdOf } from '../components/TokenPicker';
 import { findToken, getChain, type Token } from '../../core/chains/registry';
 import { fmtAmount, fmtDuration, fmtUsd, maxSendable, parseAmount, toNumber } from '../../core/format';
 import { hasBlocker, hasWarning, QUOTE_TTL_MS, validateQuote, type SafetyCheck } from '../../core/swap/validate';
+import { feeBlocks, NetworkFeeRow, useNetworkFee } from '../components/NetworkFee';
 import type { QuoteRequest, SwapProgress, SwapQuote } from '../../core/swap/types';
 import { sessionSigner } from '../../core/session';
 
@@ -87,6 +88,9 @@ export const Swap = ({ preset, onClose }: { preset?: 'bridge'; onClose?: () => v
   const checks: SafetyCheck[] = useMemo(() => (quote && req ? validateQuote(quote, req, now) : []), [quote, req, now]);
   // Always validate against the request the wallet made, never against fields echoed back by the API.
   const activeChecks: SafetyCheck[] = useMemo(() => (active ? validateQuote(active, active.request, now) : []), [active, now]);
+  // Estimated once per reviewed quote (a refresh gives a new quote id), never while the swap runs.
+  const feeReq = useMemo(() => (active ? { kind: 'swap' as const, quote: active } : null), [active]);
+  const fee = useNetworkFee(progress ? null : feeReq, progress ? '' : active?.id ?? '');
   const expired = quote ? now - quote.fetchedAt >= QUOTE_TTL_MS : false;
   const activeExpired = active ? now - active.fetchedAt >= QUOTE_TTL_MS : false;
   const review = active !== null;
@@ -278,13 +282,15 @@ export const Swap = ({ preset, onClose }: { preset?: 'bridge'; onClose?: () => v
               <div><span>Receiving address</span><b className="mono">{active.toAddress.slice(0, 6)}…{active.toAddress.slice(-4)} (you)</b></div>
               <div><span>Slippage</span><b>{(active.slippage * 100).toFixed(1)}%</b></div>
               {active.approvalAddress && <div><span>Token approval</span><b>Exact amount only</b></div>}
+              <NetworkFeeRow state={fee} />
+              {active.feeUsd > 0 && <div><span>Bridge and provider fees</span><b>{fmtUsd(active.feeUsd)}</b></div>}
             </div>
             {hasWarning(activeChecks) && (
               <label className="check-row"><input type="checkbox" checked={ackWarn} onChange={(e) => setAckWarn(e.target.checked)} />I understand the warnings above</label>
             )}
             {activeExpired
               ? <button className="btn secondary" onClick={() => void refreshQuote()}>Quote expired — refresh</button>
-              : <HoldButton label={`Hold to ${activeCross ? 'bridge' : 'swap'}`} onConfirm={() => void execute()} disabled={hasBlocker(activeChecks) || (hasWarning(activeChecks) && !ackWarn)} />}
+              : <HoldButton label={`Hold to ${activeCross ? 'bridge' : 'swap'}`} onConfirm={() => void execute()} disabled={hasBlocker(activeChecks) || (hasWarning(activeChecks) && !ackWarn) || feeBlocks(fee)} />}
             <div className="muted small center">Quote refreshes in {Math.max(0, Math.ceil((QUOTE_TTL_MS - (now - active.fetchedAt)) / 1000))}s</div>
           </>}
 

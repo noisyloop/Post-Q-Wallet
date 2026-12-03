@@ -106,7 +106,7 @@ Stated plainly, so nobody is surprised:
 1. **Unaudited code.** Commission an independent audit before holding significant value.
 2. **Live paths are untested against mainnet** from the build environment. Encoding is verified offline, but RPC behaviour, LI.FI response shapes and program acceptance have not been exercised.
 3. **Browser-extension threat.** A malicious extension with access to this origin can read the DOM, including the password field and the revealed phrase. A dedicated browser profile, or a future extension or native build, reduces this.
-4. **RPC-chosen fees on EVM are capped, not independently estimated.** A malicious RPC can still push fees up to the per-chain ceiling. Fees aren't shown on the review screen yet.
+4. **RPC-chosen fees on EVM are capped, not independently estimated.** A malicious RPC can still push fees up to the per-chain ceiling. The send and swap review screens show the expected fee, the worst case and the ceiling, and disable confirmation when the estimate is over the ceiling (`src/core/fees.ts`, `ui/components/NetworkFee.tsx`).
 5. **Swap calldata is only partly decoded.** Receiver, destination chain, asset and minimum are checked from the shared LI.FI header; bridge-specific data for non-EVM destinations is only searched for your address (see [cross-chain-swaps.md](cross-chain-swaps.md#what-the-validator-cannot-see)).
 6. **Memory wiping is best-effort** in JavaScript: strings are immutable and garbage-collected.
 7. **Single address per chain.** There is no address rotation for Bitcoin privacy.
