@@ -9,6 +9,7 @@ import { buildSolanaTransfer, signSerializedTransaction, solanaBalances, solanaS
 import { btcBalance, btcBroadcast, btcFeeRate, btcUtxos, buildBtcTx, opReturnScript } from '../chains/bitcoin';
 import { fetchLifiQuote, fetchLifiStatus } from '../swap/lifi';
 import { hasBlocker, validateQuote } from '../swap/validate';
+import { bytesNameRecipient } from '../swap/lifiCalldata';
 import type { SwapProgress, SwapQuote } from '../swap/types';
 import type { Backend, Holding, Prices, Signer } from './types';
 import { executeLaunch } from '../launch/execute';
@@ -18,7 +19,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** SOL a Solana swap may spend beyond the swapped amount (fees, priority fees, temporary account rent). */
 export const SOL_SWAP_OVERHEAD_LAMPORTS = 50_000_000n;
 
-const signBtcPsbt = (priv: Uint8Array, psbtHex: string, maxSpend: bigint): string => {
+/**
+ * Sign a bridge-supplied PSBT. Every input must be ours, external outputs
+ * can't exceed the quoted amount, the fee is bounded, and any OP_RETURN
+ * (the bridge's routing instruction) must name the user's destination.
+ */
+export const signBtcPsbt = (priv: Uint8Array, psbtHex: string, maxSpend: bigint, recipient: string): string => {
   const ours = btc.p2wpkh(secp256k1.getPublicKey(priv, true), btc.NETWORK);
   const tx = btc.Transaction.fromPSBT(hex.decode(psbtHex), { allowUnknownOutputs: true });
   let inSum = 0n;
@@ -33,6 +39,9 @@ const signBtcPsbt = (priv: Uint8Array, psbtHex: string, maxSpend: bigint): strin
     const o = tx.getOutput(i);
     outSum += o.amount ?? 0n;
     if (!o.script || hex.encode(o.script) !== hex.encode(ours.script)) external += o.amount ?? 0n;
+    if (o.script?.[0] === 0x6a && !bytesNameRecipient(o.script, recipient)) {
+      throw new Error('PSBT bridge memo does not name your destination address');
+    }
   }
   const fee = inSum - outSum;
   if (external > maxSpend) throw new Error('PSBT sends more than the quoted amount');
@@ -112,12 +121,14 @@ export const createLiveBackend = (): Backend => ({
       if (out.lamports > solBudget || out.tokens > (req.from.address ? req.fromAmount : 0n)) {
         throw new Error('Simulated transaction spends more than the quoted amount — refusing to send');
       }
+      if (out.otherTokensOut.length) throw new Error('Simulated transaction takes other tokens from this wallet — refusing to send');
+      if (out.authorityChanges.length) throw new Error('Simulated transaction changes control of your accounts — refusing to send');
       srcHash = await solanaSendRaw(signed);
     } else {
       const btcTx = q.tx;
       onProgress({ phase: 'signing', message: 'Signing Bitcoin transaction' });
       const rawHex = await signer.withKey('bitcoin', async (k) => {
-        if (btcTx.psbtHex) return signBtcPsbt(k, btcTx.psbtHex, req.fromAmount);
+        if (btcTx.psbtHex) return signBtcPsbt(k, btcTx.psbtHex, req.fromAmount, req.toAddress);
         const memo = btcTx.memo ?? '';
         const memoBytes = /^(0x)?[0-9a-f]+$/i.test(memo) && memo.length % 2 === 0 ? hex.decode(memo.replace(/^0x/, '')) : new TextEncoder().encode(memo);
         const outputs = [{ address: btcTx.to!, amount: btcTx.value! }, ...(memoBytes.length ? [{ script: opReturnScript(memoBytes), amount: 0n }] : [])];

@@ -19,6 +19,12 @@ export interface Chain {
   nativeSymbol: string;
   nativeDecimals: number;
   rpcUrl: string;
+  /**
+   * EVM only: the most this wallet will ever pay in network fees for one
+   * transaction (gas limit x max fee per gas), in wei. Fee parameters come
+   * from the RPC, so this stops a malicious or broken RPC from burning funds.
+   */
+  maxNetworkFee?: bigint;
   explorerTx: (hash: string) => string;
   color: string;
 }
@@ -45,43 +51,43 @@ const env = (key: string, fallback: string): string => {
 
 export const CHAINS: Chain[] = [
   {
-    id: 'ethereum', name: 'Ethereum', family: 'evm', lifiId: 1, evmChainId: 1,
+    id: 'ethereum', maxNetworkFee: 5n * 10n ** 16n, name: 'Ethereum', family: 'evm', lifiId: 1, evmChainId: 1,
     nativeSymbol: 'ETH', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_ETHEREUM', 'https://ethereum-rpc.publicnode.com'),
     explorerTx: (h) => `https://etherscan.io/tx/${h}`, color: '#627EEA',
   },
   {
-    id: 'base', name: 'Base', family: 'evm', lifiId: 8453, evmChainId: 8453,
+    id: 'base', maxNetworkFee: 5n * 10n ** 15n, name: 'Base', family: 'evm', lifiId: 8453, evmChainId: 8453,
     nativeSymbol: 'ETH', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_BASE', 'https://base-rpc.publicnode.com'),
     explorerTx: (h) => `https://basescan.org/tx/${h}`, color: '#0052FF',
   },
   {
-    id: 'arbitrum', name: 'Arbitrum', family: 'evm', lifiId: 42161, evmChainId: 42161,
+    id: 'arbitrum', maxNetworkFee: 5n * 10n ** 15n, name: 'Arbitrum', family: 'evm', lifiId: 42161, evmChainId: 42161,
     nativeSymbol: 'ETH', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_ARBITRUM', 'https://arbitrum-one-rpc.publicnode.com'),
     explorerTx: (h) => `https://arbiscan.io/tx/${h}`, color: '#28A0F0',
   },
   {
-    id: 'optimism', name: 'Optimism', family: 'evm', lifiId: 10, evmChainId: 10,
+    id: 'optimism', maxNetworkFee: 5n * 10n ** 15n, name: 'Optimism', family: 'evm', lifiId: 10, evmChainId: 10,
     nativeSymbol: 'ETH', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_OPTIMISM', 'https://optimism-rpc.publicnode.com'),
     explorerTx: (h) => `https://optimistic.etherscan.io/tx/${h}`, color: '#FF0420',
   },
   {
-    id: 'polygon', name: 'Polygon', family: 'evm', lifiId: 137, evmChainId: 137,
+    id: 'polygon', maxNetworkFee: 50n * 10n ** 18n, name: 'Polygon', family: 'evm', lifiId: 137, evmChainId: 137,
     nativeSymbol: 'POL', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_POLYGON', 'https://polygon-bor-rpc.publicnode.com'),
     explorerTx: (h) => `https://polygonscan.com/tx/${h}`, color: '#8247E5',
   },
   {
-    id: 'bsc', name: 'BNB Chain', family: 'evm', lifiId: 56, evmChainId: 56,
+    id: 'bsc', maxNetworkFee: 2n * 10n ** 16n, name: 'BNB Chain', family: 'evm', lifiId: 56, evmChainId: 56,
     nativeSymbol: 'BNB', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_BSC', 'https://bsc-rpc.publicnode.com'),
     explorerTx: (h) => `https://bscscan.com/tx/${h}`, color: '#F0B90B',
   },
   {
-    id: 'avalanche', name: 'Avalanche', family: 'evm', lifiId: 43114, evmChainId: 43114,
+    id: 'avalanche', maxNetworkFee: 5n * 10n ** 17n, name: 'Avalanche', family: 'evm', lifiId: 43114, evmChainId: 43114,
     nativeSymbol: 'AVAX', nativeDecimals: 18,
     rpcUrl: env('VITE_RPC_AVALANCHE', 'https://avalanche-c-chain-rpc.publicnode.com'),
     explorerTx: (h) => `https://snowtrace.io/tx/${h}`, color: '#E84142',

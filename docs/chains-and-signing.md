@@ -48,7 +48,7 @@ evmSendRaw(priv, { chainId, to, data?, value?, gas? }):
   return wallet.sendTransaction({...})
 ```
 
-With a *local* account, viem fills in the nonce, gas and EIP-1559 fees from the RPC, **signs locally**, and submits with `eth_sendRawTransaction`. The RPC never receives a key or an unsigned "please sign" request. The RPC can choose the fee values, though, so a malicious RPC could inflate fees. See the [known gaps](security.md#known-gaps).
+With a *local* account, viem fills in the nonce, gas and EIP-1559 fees from the RPC, **signs locally**, and submits with `eth_sendRawTransaction`. The RPC never receives a key or an unsigned "please sign" request. The RPC chooses the fee values, so `evmSendRaw` prepares the transaction first and refuses to sign if gas × max fee per gas exceeds the chain's `maxNetworkFee` ceiling, or if the prepared `to`, `value`, `data` or chain id differ from the request. See the [known gaps](security.md#known-gaps).
 
 **Transfers.** Native transfers set `value`. ERC-20 transfers call `transfer(to, amount)`, encoded with viem's `erc20Abi`.
 

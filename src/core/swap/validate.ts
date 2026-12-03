@@ -6,9 +6,10 @@
  * known contract, and must deliver funds to the user's own address.
  */
 import { getAddress } from 'viem';
-import { base58, hex } from '@scure/base';
+import { hex } from '@scure/base';
 import { getChain, lifiTokenAddress } from '../chains/registry';
 import { validateAddress } from '../security';
+import { bytesNameRecipient, decodeLifiCall, NON_EVM_RECEIVER } from './lifiCalldata';
 import type { QuoteRequest, SwapQuote } from './types';
 
 /** LI.FI Diamond — identical deployment address on all supported EVM chains. */
@@ -40,14 +41,12 @@ export const memoNamesRecipient = (memo: string, recipient: string): boolean => 
   const m = memo.trim().toLowerCase();
   if (m.includes(recipient.toLowerCase())) return true;
   const hexMemo = m.replace(/^0x/, '');
-  if (!/^[0-9a-f]+$/.test(hexMemo)) return false;
-  let raw: string | null = null;
-  if (/^0x[0-9a-f]{40}$/i.test(recipient)) raw = recipient.slice(2).toLowerCase();
-  else {
-    try { raw = hex.encode(base58.decode(recipient)); } catch { raw = null; }
-  }
-  return !!raw && raw.length >= 40 && hexMemo.includes(raw);
+  if (!/^[0-9a-f]+$/.test(hexMemo) || hexMemo.length % 2) return false;
+  return bytesNameRecipient(hex.decode(hexMemo), recipient);
 };
+
+/** Highest gas limit accepted from a quote; LI.FI bridge calls use well under 1M. */
+export const MAX_SWAP_GAS = 3_000_000n;
 
 export const validateQuote = (q: SwapQuote, req: QuoteRequest, now = Date.now()): SafetyCheck[] => {
   const checks: SafetyCheck[] = [];
@@ -95,6 +94,38 @@ export const validateQuote = (q: SwapQuote, req: QuoteRequest, now = Date.now())
       }
     }
     try { getAddress(q.tx.to); } catch { add('Valid target address', false, 'block'); }
+    if (q.tx.gasLimit !== undefined) {
+      add('Gas limit is reasonable', q.tx.gasLimit > 0n && q.tx.gasLimit <= MAX_SWAP_GAS, 'block', `Quote asks for ${q.tx.gasLimit} gas`);
+    }
+
+    // Decode the Diamond call itself, so the recipient comes from what will actually execute.
+    const crossChain = fromChain.id !== toChain.id;
+    const call = decodeLifiCall(q.tx.data, crossChain);
+    add('Swap instructions decoded', call !== null, 'block', 'The transaction data does not match a known LI.FI call');
+    const data = /^0x([0-9a-fA-F]{2})*$/.test(q.tx.data) ? hex.decode(q.tx.data.slice(2)) : new Uint8Array();
+    if (call?.kind === 'swap') {
+      add('Swap pays your wallet', sameAddr(call.receiver, req.toAddress), 'block', `Swap output goes to ${call.receiver}`);
+      add('On-chain minimum matches quote', call.minAmountOut >= minExpected, 'block', 'The transaction accepts less output than the quote promises');
+    } else if (call?.kind === 'bridge') {
+      add('Bridge targets the right chain', call.destinationChainId === BigInt(toChain.lifiId), 'block',
+        `Bridge sends to chain ${call.destinationChainId}`);
+      if (!call.hasSourceSwaps) {
+        add('Bridge sends the right asset', sameAddr(call.sendingAssetId, lifiTokenAddress(req.from)), 'block', 'Bridge sends a different token');
+      }
+      if (toChain.family === 'evm' && !call.hasDestinationCall) {
+        add('Bridge pays your wallet', sameAddr(call.receiver, req.toAddress), 'block', `Bridge delivers to ${call.receiver}`);
+      } else if (toChain.family !== 'evm') {
+        add('Bridge pays your wallet', sameAddr(call.receiver, NON_EVM_RECEIVER) && bytesNameRecipient(data, req.toAddress), 'block',
+          'The bridge instructions do not name your destination address');
+      } else {
+        // Destination call (e.g. a swap after bridging): the final recipient is inside data we can't fully decode.
+        const named = sameAddr(call.receiver, req.toAddress) || bytesNameRecipient(data, req.toAddress);
+        add('Bridge pays your wallet', named, 'block', 'The bridge instructions do not name your destination address');
+        if (named && !sameAddr(call.receiver, req.toAddress)) {
+          add('Destination swap verified', false, 'warn', 'Funds pass through a contract on the destination chain before reaching you');
+        }
+      }
+    }
   } else if (q.tx.kind === 'solana') {
     add('Transaction payload present', q.tx.base64.length > 0, 'block');
   } else {

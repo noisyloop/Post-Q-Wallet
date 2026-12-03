@@ -7,7 +7,7 @@
  */
 import { ed25519 } from '@noble/curves/ed25519';
 import { sha256 } from '@noble/hashes/sha256';
-import { base58, base64 } from '@scure/base';
+import { base58, base64, hex } from '@scure/base';
 import { getChain, TOKENS, type Token } from './registry';
 
 export const SYSTEM_PROGRAM = '11111111111111111111111111111111';
@@ -261,36 +261,83 @@ export const solanaSimulate = async (tx: Uint8Array): Promise<void> => {
   }
 };
 
-/** SOL and SPL-token balances that a transaction reduces, measured by simulation. */
-export interface SimulatedOutflow { lamports: bigint; tokens: bigint }
+export const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 
-const tokenAmount = (acc: { data: [string, string] } | null): bigint => {
-  if (!acc) return 0n;
+/** What a simulated transaction would take from the wallet. */
+export interface SimulatedOutflow {
+  /** Net SOL lost by the wallet (main account plus wrapped SOL in its token accounts). */
+  lamports: bigint;
+  /** Net loss of the swap's source token, across all of the wallet's accounts for that mint. */
+  tokens: bigint;
+  /** Token accounts that lose any other token. */
+  otherTokensOut: string[];
+  /** Accounts whose control would change: owner, delegate, close authority, or the main account's program owner. */
+  authorityChanges: string[];
+}
+
+type SimAcc = { lamports: number; owner?: string; data: [string, string] } | null;
+
+/** Max accounts one simulateTransaction call can report on. */
+const MAX_WATCHED = 64;
+
+const parseTokenAccount = (acc: SimAcc) => {
+  if (!acc) return null;
   const d = base64.decode(acc.data[0]);
-  // SPL token account layout: mint (32) | owner (32) | amount (u64 LE) | ...
-  return d.length >= 72 ? new DataView(d.buffer, d.byteOffset).getBigUint64(64, true) : 0n;
+  // SPL token account: mint 0..32 | owner 32..64 | amount 64..72 | delegate COption 72..108 |
+  // state 108 | isNative COption 109..121 | delegatedAmount 121..129 | closeAuthority COption 129..165
+  if (d.length < 165) return null;
+  const v = new DataView(d.buffer, d.byteOffset);
+  return {
+    mint: base58.encode(d.slice(0, 32)),
+    owner: base58.encode(d.slice(32, 64)),
+    amount: v.getBigUint64(64, true),
+    delegate: hex.encode(d.slice(72, 108)),
+    closeAuthority: hex.encode(d.slice(129, 165)),
+  };
 };
 
 /**
- * Simulate a signed transaction and report how much SOL the owner and how
- * many `mint` tokens the owner's associated token account would lose.
- * Throws if simulation fails. Used to bound what a third-party (swap API)
- * transaction can take, since its instructions are not decoded.
+ * Simulate a signed transaction and report everything it would take from
+ * `owner`: SOL, the `mint` token, any other token it holds, and any change of
+ * control over its accounts. Throws if simulation fails. Used to bound what a
+ * third-party (swap API) transaction can do, since its instructions aren't decoded.
  */
 export const solanaSimulateOutflow = async (tx: Uint8Array, owner: string, mint?: string): Promise<SimulatedOutflow> => {
-  const watch = [owner, ...(mint ? [associatedTokenAddress(owner, mint)] : [])];
-  type Acc = { lamports: number; data: [string, string] } | null;
-  const pre = await solRpc<{ value: Acc[] }>('getMultipleAccounts', [watch, { encoding: 'base64', commitment: 'confirmed' }]);
-  const r = await solRpc<{ value: { err: unknown; logs?: string[]; accounts?: Acc[] } }>('simulateTransaction', [
+  const listed = await Promise.all([TOKEN_PROGRAM, TOKEN_2022_PROGRAM].map((programId) =>
+    solRpc<{ value: { pubkey: string }[] }>('getTokenAccountsByOwner', [owner, { programId }, { encoding: 'base64', commitment: 'confirmed' }])));
+  const tokenAccounts = [...new Set([...(mint ? [associatedTokenAddress(owner, mint)] : []), ...listed.flatMap((l) => l.value.map((a) => a.pubkey))])];
+  if (tokenAccounts.length + 1 > MAX_WATCHED) throw new Error('Too many token accounts to verify this transaction');
+  const watch = [owner, ...tokenAccounts];
+
+  const pre = await solRpc<{ value: SimAcc[] }>('getMultipleAccounts', [watch, { encoding: 'base64', commitment: 'confirmed' }]);
+  const r = await solRpc<{ value: { err: unknown; accounts?: SimAcc[] } }>('simulateTransaction', [
     base64.encode(tx), { encoding: 'base64', sigVerify: true, commitment: 'confirmed', accounts: { encoding: 'base64', addresses: watch } },
   ]);
   if (r.value.err) throw new Error(`Simulation failed: ${JSON.stringify(r.value.err)}`);
   const post = r.value.accounts;
-  if (!post || post.length !== watch.length) throw new Error('Simulation did not report account changes');
-  const preLamports = BigInt(pre.value[0]?.lamports ?? 0);
-  const postLamports = BigInt(post[0]?.lamports ?? 0);
-  const tokens = mint ? tokenAmount(pre.value[1]) - tokenAmount(post[1]) : 0n;
-  return { lamports: preLamports - postLamports, tokens };
+  if (!post || post.length !== watch.length || pre.value.length !== watch.length) throw new Error('Simulation did not report account changes');
+
+  const authorityChanges: string[] = [];
+  const otherTokensOut: string[] = [];
+  let lamports = BigInt(pre.value[0]?.lamports ?? 0) - BigInt(post[0]?.lamports ?? 0);
+  if (post[0] && post[0].owner !== undefined && post[0].owner !== SYSTEM_PROGRAM) authorityChanges.push(owner);
+  let tokens = 0n;
+
+  for (let i = 1; i < watch.length; i++) {
+    const a = parseTokenAccount(pre.value[i]);
+    if (!a || a.owner !== owner) continue; // not (yet) one of our token accounts
+    const b = parseTokenAccount(post[i]);
+    const lost = a.amount - (b && b.mint === a.mint ? b.amount : 0n);
+    if (b && (b.owner !== a.owner || b.delegate !== a.delegate || b.closeAuthority !== a.closeAuthority || b.mint !== a.mint)) {
+      authorityChanges.push(watch[i]);
+    }
+    if (lost <= 0n) continue;
+    if (a.mint === mint) tokens += lost;
+    else if (a.mint === WSOL_MINT) lamports += lost;
+    else otherTokensOut.push(watch[i]);
+  }
+  return { lamports, tokens, otherTokensOut, authorityChanges };
 };
 
 const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
