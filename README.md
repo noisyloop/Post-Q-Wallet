@@ -46,7 +46,9 @@ The aggregator API counts as **untrusted input**. A quote can only be signed whe
 - The guaranteed minimum output respects your slippage setting.
 - The quote is less than 60 seconds old. The wallet re-checks at signing time.
 - Price impact plus fees: above 5% you must acknowledge a warning, and above 15% the swap is blocked.
-- Solana: the wallet only signs if it is the fee payer and the only required signer.
+- Solana: the wallet only signs if it is the fee payer and the only required signer, and it simulates the signed transaction first: it is not sent if it would take more SOL or tokens than the swap amount (plus a small fee allowance).
+- Bitcoin deposits: the deposit address must be a valid mainnet address, and a bridge memo must name your destination address.
+- Checks always compare against the request the wallet sent, never against fields the API echoes back. That holds at review, after a refresh, and again at signing, when the request must also name this wallet's own addresses.
 - Bitcoin PSBTs: every input must belong to this wallet, outgoing value can't exceed the quote, and the fee is bounded.
 
 ## Launch a memecoin (Solana)
@@ -95,7 +97,7 @@ The **Launch** tab creates an SPL token and its liquidity pool so that neither s
 | Area | What the wallet does |
 |---|---|
 | **Entropy** | 24-word BIP-39 phrase (256 bits) from `crypto.getRandomValues`. |
-| **Vault at rest** | `scrypt(N=2¹⁷, r=8, p=1)` → AES-256-GCM with a random 32-byte salt and a 96-bit IV. Versioned associated data blocks blob-swapping. Planted vaults with downgraded KDF parameters are refused. |
+| **Vault at rest** | Vault format v2: `scrypt(N=2¹⁷, r=8, p=1)` → HKDF-SHA256 → AES-256-GCM, with a random 32-byte salt and a 96-bit IV. The scrypt output is split into a separate encryption key and a stored **key commitment**. **Every header field is authenticated** as associated data. The phrase is **padded** so the ciphertext doesn't reveal 12 vs 24 words. Planted vaults with weakened *or* oversized KDF parameters are refused. Older v1 vaults are re-encrypted as v2 on the next unlock. |
 | **Post-quantum** | The vault uses only symmetric primitives with 256-bit keys, which keep ≥128-bit security against Grover's algorithm. *On-chain signatures (ECDSA/EdDSA) are set by each blockchain and are not quantum-safe; no wallet can change that.* The Bitcoin wallet uses P2WPKH, which keeps the public key hidden until the first spend. |
 | **Keys in memory** | The seed lives only in a module closure (not React state, storage or logs). Private keys are derived per signature inside `withPrivateKey()` and zeroed right after. Auto-lock after 5 minutes idle wipes the seed. |
 | **Unlocking** | Three free attempts, then exponential back-off capped at 15 minutes. |
@@ -139,7 +141,7 @@ To try the wallet without funds, switch on **Demo mode** on the welcome screen, 
 ```
 src/core/            framework-free wallet logic
   keyring.ts         BIP-39/32/44/84 + SLIP-10 derivation, key wiping
-  vault.ts           scrypt + AES-GCM vault, lockout
+  vault.ts           scrypt + HKDF + AES-GCM vault (v2), v1 migration, lockout
   session.ts         in-memory unlocked session + auto-lock
   security.ts        address/password validation, poisoning detection
   chains/            registry, EVM (viem), Solana (hand-rolled), Bitcoin (btc-signer)

@@ -5,7 +5,7 @@ import { secp256k1 } from '@noble/curves/secp256k1';
 import { base64, hex } from '@scure/base';
 import { CHAINS, getChain, TOKENS, type Token } from '../chains/registry';
 import { evmAllowance, evmApproveRequest, evmBalances, evmSendRaw, evmTransferRequest, evmWaitForReceipt } from '../chains/evm';
-import { buildSolanaTransfer, signSerializedTransaction, solanaBalances, solanaSendRaw } from '../chains/solana';
+import { buildSolanaTransfer, signSerializedTransaction, solanaBalances, solanaSendRaw, solanaSimulateOutflow } from '../chains/solana';
 import { btcBalance, btcBroadcast, btcFeeRate, btcUtxos, buildBtcTx, opReturnScript } from '../chains/bitcoin';
 import { fetchLifiQuote, fetchLifiStatus } from '../swap/lifi';
 import { hasBlocker, validateQuote } from '../swap/validate';
@@ -14,6 +14,9 @@ import type { Backend, Holding, Prices, Signer } from './types';
 import { executeLaunch } from '../launch/execute';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** SOL a Solana swap may spend beyond the swapped amount (fees, priority fees, temporary account rent). */
+export const SOL_SWAP_OVERHEAD_LAMPORTS = 50_000_000n;
 
 const signBtcPsbt = (priv: Uint8Array, psbtHex: string, maxSpend: bigint): string => {
   const ours = btc.p2wpkh(secp256k1.getPublicKey(priv, true), btc.NETWORK);
@@ -72,21 +75,24 @@ export const createLiveBackend = (): Backend => ({
   quote: (req, signal) => fetchLifiQuote(req, signal),
 
   async executeSwap(q: SwapQuote, signer: Signer, onProgress) {
-    // Re-validate at execution time: never sign a quote that fails checks.
-    const req = { from: q.from, to: q.to, fromAmount: q.fromAmount, fromAddress: q.fromAddress, toAddress: q.toAddress, slippage: q.slippage };
-    if (hasBlocker(validateQuote(q, req))) throw new Error('Quote failed safety checks — refresh and try again');
-
     const fromChain = getChain(q.from.chainId);
     const toChain = getChain(q.to.chainId);
+    // Re-validate at execution time against the wallet's own request (never the
+    // API's echo), and make sure that request names this wallet's own addresses.
+    const req = q.request;
+    if (!req || req.fromAddress !== signer.accounts[fromChain.family] || req.toAddress !== signer.accounts[toChain.family]) {
+      throw new Error('Quote does not belong to this wallet');
+    }
+    if (hasBlocker(validateQuote(q, req))) throw new Error('Quote failed safety checks — refresh and try again');
     let srcHash: string;
 
     if (q.tx.kind === 'evm') {
       const tx = q.tx;
       if (q.from.address && q.approvalAddress) {
-        const allowance = await evmAllowance(q.from.chainId, q.from.address as Address, q.fromAddress as Address, q.approvalAddress as Address);
-        if (allowance < q.fromAmount) {
+        const allowance = await evmAllowance(q.from.chainId, q.from.address as Address, req.fromAddress as Address, q.approvalAddress as Address);
+        if (allowance < req.fromAmount) {
           onProgress({ phase: 'approving', message: `Approving exactly ${q.from.symbol} for this swap` });
-          const h = await signer.withKey('evm', (k) => evmSendRaw(k, evmApproveRequest(q.from.chainId, q.from.address as Address, q.approvalAddress as Address, q.fromAmount)));
+          const h = await signer.withKey('evm', (k) => evmSendRaw(k, evmApproveRequest(q.from.chainId, q.from.address as Address, q.approvalAddress as Address, req.fromAmount)));
           await evmWaitForReceipt(q.from.chainId, h);
         }
       }
@@ -99,12 +105,19 @@ export const createLiveBackend = (): Backend => ({
       const raw = base64.decode(q.tx.base64);
       onProgress({ phase: 'signing', message: 'Signing Solana transaction' });
       const signed = await signer.withKey('solana', (k) => signSerializedTransaction(k, raw));
+      // The API-built instructions are not decoded, so bound what they can take by simulating first.
+      onProgress({ phase: 'signing', message: 'Simulating transaction' });
+      const out = await solanaSimulateOutflow(signed, signer.accounts.solana, req.from.address ?? undefined);
+      const solBudget = (req.from.address ? 0n : req.fromAmount) + SOL_SWAP_OVERHEAD_LAMPORTS;
+      if (out.lamports > solBudget || out.tokens > (req.from.address ? req.fromAmount : 0n)) {
+        throw new Error('Simulated transaction spends more than the quoted amount — refusing to send');
+      }
       srcHash = await solanaSendRaw(signed);
     } else {
       const btcTx = q.tx;
       onProgress({ phase: 'signing', message: 'Signing Bitcoin transaction' });
       const rawHex = await signer.withKey('bitcoin', async (k) => {
-        if (btcTx.psbtHex) return signBtcPsbt(k, btcTx.psbtHex, q.fromAmount);
+        if (btcTx.psbtHex) return signBtcPsbt(k, btcTx.psbtHex, req.fromAmount);
         const memo = btcTx.memo ?? '';
         const memoBytes = /^(0x)?[0-9a-f]+$/i.test(memo) && memo.length % 2 === 0 ? hex.decode(memo.replace(/^0x/, '')) : new TextEncoder().encode(memo);
         const outputs = [{ address: btcTx.to!, amount: btcTx.value! }, ...(memoBytes.length ? [{ script: opReturnScript(memoBytes), amount: 0n }] : [])];

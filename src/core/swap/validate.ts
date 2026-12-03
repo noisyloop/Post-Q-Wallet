@@ -6,7 +6,9 @@
  * known contract, and must deliver funds to the user's own address.
  */
 import { getAddress } from 'viem';
+import { base58, hex } from '@scure/base';
 import { getChain, lifiTokenAddress } from '../chains/registry';
+import { validateAddress } from '../security';
 import type { QuoteRequest, SwapQuote } from './types';
 
 /** LI.FI Diamond — identical deployment address on all supported EVM chains. */
@@ -24,6 +26,28 @@ export interface SafetyCheck {
 }
 
 const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Share of the native amount above which an extra bridge fee is refused outright. */
+const MAX_NATIVE_FEE_SHARE = 0.10;
+
+/**
+ * Bitcoin deposits to bridges such as THORChain or Chainflip carry the
+ * destination in an OP_RETURN memo, so a tampered memo would redirect the
+ * output. The memo must name the user's destination address, either as text
+ * or as the address's raw bytes in a hex-encoded memo.
+ */
+export const memoNamesRecipient = (memo: string, recipient: string): boolean => {
+  const m = memo.trim().toLowerCase();
+  if (m.includes(recipient.toLowerCase())) return true;
+  const hexMemo = m.replace(/^0x/, '');
+  if (!/^[0-9a-f]+$/.test(hexMemo)) return false;
+  let raw: string | null = null;
+  if (/^0x[0-9a-f]{40}$/i.test(recipient)) raw = recipient.slice(2).toLowerCase();
+  else {
+    try { raw = hex.encode(base58.decode(recipient)); } catch { raw = null; }
+  }
+  return !!raw && raw.length >= 40 && hexMemo.includes(raw);
+};
 
 export const validateQuote = (q: SwapQuote, req: QuoteRequest, now = Date.now()): SafetyCheck[] => {
   const checks: SafetyCheck[] = [];
@@ -61,16 +85,28 @@ export const validateQuote = (q: SwapQuote, req: QuoteRequest, now = Date.now())
     const extra = q.tx.value - (req.from.address ? 0n : req.fromAmount);
     add('Native value matches amount', extra >= 0n, 'block', 'Transaction sends less than the quoted amount');
     if (extra > 0n) {
-      const pct = Number(extra) / Number(req.from.address ? 10n ** 18n : req.fromAmount);
-      add('Bridge messaging fee', req.from.address ? true : pct < 0.03, 'warn',
-        `Sends an extra ${Number(extra) / 1e18} ${fromChain.nativeSymbol} as bridge fee`);
+      const detail = `Sends an extra ${Number(extra) / 1e18} ${fromChain.nativeSymbol} as bridge fee`;
+      if (req.from.address) {
+        // Token swap that also attaches native coin: always show it and ask for acknowledgement.
+        add('Bridge messaging fee', false, 'warn', detail);
+      } else {
+        const pct = Number(extra) / Number(req.fromAmount);
+        add('Bridge messaging fee', pct < 0.03, pct < MAX_NATIVE_FEE_SHARE ? 'warn' : 'block', detail);
+      }
     }
     try { getAddress(q.tx.to); } catch { add('Valid target address', false, 'block'); }
   } else if (q.tx.kind === 'solana') {
     add('Transaction payload present', q.tx.base64.length > 0, 'block');
   } else {
     add('Bitcoin payload present', !!(q.tx.psbtHex || (q.tx.to && q.tx.value)), 'block');
-    if (q.tx.value !== undefined) add('BTC amount matches', q.tx.value === req.fromAmount, 'block');
+    if (!q.tx.psbtHex) {
+      if (q.tx.value !== undefined) add('BTC amount matches', q.tx.value === req.fromAmount, 'block');
+      if (q.tx.to) add('Valid Bitcoin deposit address', validateAddress('bitcoin', q.tx.to).ok, 'block', 'Deposit address is not a valid mainnet address');
+      if (q.tx.memo) {
+        add('Bridge memo pays your wallet', memoNamesRecipient(q.tx.memo, req.toAddress), 'block',
+          'The bridge instruction does not name your destination address');
+      }
+    }
   }
 
   if (q.fromUsd > 0 && q.toUsd > 0) {

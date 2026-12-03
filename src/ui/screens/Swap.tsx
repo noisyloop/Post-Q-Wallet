@@ -85,9 +85,8 @@ export const Swap = ({ preset, onClose }: { preset?: 'bridge'; onClose?: () => v
   }, []);
 
   const checks: SafetyCheck[] = useMemo(() => (quote && req ? validateQuote(quote, req, now) : []), [quote, req, now]);
-  const activeChecks: SafetyCheck[] = useMemo(() => (active ? validateQuote(active, {
-    from: active.from, to: active.to, fromAmount: active.fromAmount, fromAddress: active.fromAddress, toAddress: active.toAddress, slippage: active.slippage,
-  }, now) : []), [active, now]);
+  // Always validate against the request the wallet made, never against fields echoed back by the API.
+  const activeChecks: SafetyCheck[] = useMemo(() => (active ? validateQuote(active, active.request, now) : []), [active, now]);
   const expired = quote ? now - quote.fetchedAt >= QUOTE_TTL_MS : false;
   const activeExpired = active ? now - active.fetchedAt >= QUOTE_TTL_MS : false;
   const review = active !== null;

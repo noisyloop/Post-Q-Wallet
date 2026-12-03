@@ -26,7 +26,7 @@ During onboarding the phrase is:
 
 Imported phrases are normalised first (trimmed, lower-cased, whitespace collapsed by `normalizeMnemonic`), and the BIP-39 checksum must pass before the import button is enabled.
 
-## 2. The vault format
+## 2. The vault format (v2)
 
 `encryptVault(secret, password)` in `src/core/vault.ts`:
 
@@ -34,31 +34,45 @@ Imported phrases are normalised first (trimmed, lower-cased, whitespace collapse
 |---|---|
 | Password normalisation | `password.normalize('NFKC')` → UTF-8. Visually identical Unicode passwords therefore produce the same key. |
 | Salt | 32 random bytes |
-| KDF | `scrypt(N = 2^17, r = 8, p = 1, dkLen = 32)` using `@noble/hashes`' async implementation, so the UI thread isn't blocked. Takes about 128 MiB of memory and 1–2 s in a browser. |
-| Key handling | The 32-byte key is imported into WebCrypto as a **non-extractable** `AES-GCM` key, then the raw bytes and the password buffer are zero-filled. |
+| KDF | `ikm = scrypt(N = 2^17, r = 8, p = 1, dkLen = 32)` using `@noble/hashes`' async implementation, so the UI thread isn't blocked. Takes about 128 MiB of memory and 1–2 s in a browser. |
+| Key separation | `encKey = HKDF-SHA256(ikm, salt, "post-q-wallet/vault/v2/enc")` and `kc = HKDF-SHA256(ikm, salt, "post-q-wallet/vault/v2/commit")`. Two independent outputs, so the stored commitment says nothing about the AES key. |
+| Key handling | `encKey` is imported into WebCrypto as a **non-extractable** `AES-GCM` key. `ikm`, the raw `encKey` bytes and the password buffer are zero-filled. |
+| Padding | `[u16 length][UTF-8 phrase][zeros]`, rounded up to 256 bytes. 12- and 24-word phrases give ciphertexts of the same size. |
 | Cipher | AES-256-GCM, 96-bit random IV, 128-bit tag |
-| Associated data | `"post-q-wallet/vault/v1"`. This binds the ciphertext to this format version, so a blob made for another context won't authenticate. |
+| Associated data | A canonical encoding of **every header field**: format label, version, KDF name, N, r, p, salt, cipher name, IV and `kc`. Changing any of them makes decryption fail. |
 
-The stored JSON (`localStorage['pqw.vault.v1']`) looks like this:
+The stored JSON (`localStorage['pqw.vault.v1']`; the key name is historical and holds v1 or v2 blobs) looks like this:
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "kdf": { "name": "scrypt", "N": 131072, "r": 8, "p": 1, "salt": "<base64 32 bytes>" },
   "cipher": { "name": "AES-256-GCM", "iv": "<base64 12 bytes>" },
-  "ct": "<base64 ciphertext || tag>"
+  "kc": "<base64 32 bytes>",
+  "ct": "<base64 256 bytes ciphertext || 16 bytes tag>"
 }
 ```
 
-### Why scrypt + AES-GCM (and "post-quantum")
+### Why these choices (and "post-quantum")
 
-- scrypt is memory-hard, so offline guessing on GPUs or ASICs is expensive. With N = 2^17 every password guess costs about 128 MiB × 2^17 sequential operations.
+- scrypt is memory-hard, so offline guessing on GPUs or ASICs is expensive. With N = 2^17 every password guess costs about 128 MiB × 2^17 sequential operations. Argon2id was benchmarked as an alternative. In pure JavaScript (`@noble/hashes`) it took about 2.3 s at 64 MiB / t = 3, against about 0.5 s for scrypt at 128 MiB, for similar attacker cost. A WebAssembly build would need `'wasm-unsafe-eval'` in the CSP. So scrypt stays.
+- **Key commitment.** AES-GCM is not key-committing: a ciphertext can be constructed that decrypts validly under two different keys. Checking `kc` (in constant time) before decrypting binds the ciphertext to exactly one password-derived key. It reveals nothing extra to an offline attacker, because the GCM tag already confirms a guess.
+- **Authenticated header.** v1 used a constant associated-data string. v2 authenticates every header field, so nothing in the blob can be edited without detection.
 - Both primitives are symmetric. The best known quantum attack on them is Grover's algorithm, which only halves the effective key length. A 256-bit AES key still gives about 128-bit security, so the vault at rest is quantum-resistant.
 - This **does not** make on-chain accounts quantum-safe. ECDSA (EVM, Bitcoin) and Ed25519 (Solana) are chosen by each blockchain, and a large quantum computer could break them from a known public key. Bitcoin P2WPKH addresses reveal the public key only when you first spend from them, which helps as long as addresses aren't reused.
 
 ### Decrypting and validating
 
-`decryptVault(blob, password)` first runs `isBlob()`. It **rejects any blob whose KDF parameters are weaker than N = 2^14, r = 8, p = 1**. Without this check, an attacker with brief write access to storage could swap in a weak-KDF vault encrypted under a password they choose. You might then type your real password into a fake vault, or the attacker's cheap vault would make later guessing easy. Any AES-GCM failure, whether from a wrong password or tampered bytes, is reported as `WrongPasswordError`, so the error message reveals nothing about which one happened.
+`decryptVault(blob, password)` first runs `isVaultBlob()`, which checks the structure **before any KDF work**:
+
+- KDF parameters must be N ∈ [2^17, 2^18] and a power of two, r = 8, p ∈ [1, 4]. The floor stops an attacker with brief write access to storage from swapping in a weak-KDF vault encrypted under a password they choose. You might type your real password into that fake vault, or its cheap KDF would make later guessing easy. The ceiling stops a planted vault from freezing or crashing the tab with a huge KDF.
+- Salt must be 32 bytes, IV 12 bytes and `kc` 32 bytes. The ciphertext must be a whole number of 256-byte blocks plus the tag, at most 1 KiB.
+
+Any commitment mismatch or AES-GCM failure, whether from a wrong password or tampered bytes, is reported as `WrongPasswordError`, so the error message reveals nothing about which one happened. The decrypted bytes are decoded as strict UTF-8.
+
+### Migrating from v1
+
+v1 vaults (`scrypt → AES-256-GCM`, constant associated data `"post-q-wallet/vault/v1"`, no padding or commitment) can still be read, under the same parameter bounds. `openVault()` returns the phrase plus a freshly encrypted v2 blob (new salt and IV) whenever the stored blob is v1 or uses weaker parameters than the current defaults. The unlock flow saves it right away, so an existing wallet is upgraded the first time it is unlocked after the update. No user action is needed.
 
 ## 3. Brute-force throttling
 
@@ -72,7 +86,7 @@ Failed unlocks are counted in `localStorage['pqw.lockout'] = { fails, until }`:
 | n | 2^(n−3) s |
 | ≥ 13 | capped at 15 min |
 
-A successful unlock clears the counter. Someone with direct access to the browser profile could delete this counter, so its job is to slow down guessing *through the UI*, for example by a person with brief physical access. The scrypt cost is what protects the vault against offline guessing.
+A successful unlock clears the counter. Someone with direct access to the browser profile could delete this counter, so its job is to slow down guessing *through the UI*, for example by a person with brief physical access. The scrypt cost is what protects the vault against offline guessing. Only one password check runs at a time, so parallel guesses can't slip past the lockout check.
 
 ## 4. Sessions: holding the seed
 

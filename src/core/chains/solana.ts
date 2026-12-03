@@ -261,6 +261,38 @@ export const solanaSimulate = async (tx: Uint8Array): Promise<void> => {
   }
 };
 
+/** SOL and SPL-token balances that a transaction reduces, measured by simulation. */
+export interface SimulatedOutflow { lamports: bigint; tokens: bigint }
+
+const tokenAmount = (acc: { data: [string, string] } | null): bigint => {
+  if (!acc) return 0n;
+  const d = base64.decode(acc.data[0]);
+  // SPL token account layout: mint (32) | owner (32) | amount (u64 LE) | ...
+  return d.length >= 72 ? new DataView(d.buffer, d.byteOffset).getBigUint64(64, true) : 0n;
+};
+
+/**
+ * Simulate a signed transaction and report how much SOL the owner and how
+ * many `mint` tokens the owner's associated token account would lose.
+ * Throws if simulation fails. Used to bound what a third-party (swap API)
+ * transaction can take, since its instructions are not decoded.
+ */
+export const solanaSimulateOutflow = async (tx: Uint8Array, owner: string, mint?: string): Promise<SimulatedOutflow> => {
+  const watch = [owner, ...(mint ? [associatedTokenAddress(owner, mint)] : [])];
+  type Acc = { lamports: number; data: [string, string] } | null;
+  const pre = await solRpc<{ value: Acc[] }>('getMultipleAccounts', [watch, { encoding: 'base64', commitment: 'confirmed' }]);
+  const r = await solRpc<{ value: { err: unknown; logs?: string[]; accounts?: Acc[] } }>('simulateTransaction', [
+    base64.encode(tx), { encoding: 'base64', sigVerify: true, commitment: 'confirmed', accounts: { encoding: 'base64', addresses: watch } },
+  ]);
+  if (r.value.err) throw new Error(`Simulation failed: ${JSON.stringify(r.value.err)}`);
+  const post = r.value.accounts;
+  if (!post || post.length !== watch.length) throw new Error('Simulation did not report account changes');
+  const preLamports = BigInt(pre.value[0]?.lamports ?? 0);
+  const postLamports = BigInt(post[0]?.lamports ?? 0);
+  const tokens = mint ? tokenAmount(pre.value[1]) - tokenAmount(post[1]) : 0n;
+  return { lamports: preLamports - postLamports, tokens };
+};
+
 const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
 /** Poll until the signature is confirmed; throws on failure or timeout. */

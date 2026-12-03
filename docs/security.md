@@ -19,16 +19,16 @@ This document states what the wallet defends against, how, where in the code, an
 
 | # | Threat | Mitigation | Code |
 |---|---|---|---|
-| T1 | Someone copies the browser profile and brute-forces the vault offline | scrypt N=2¹⁷ (about 128 MiB per guess), AES-256-GCM, 32-byte salt; password rules (≥ 10 characters, mixed classes, no common words) | `vault.ts`, `security.ts#checkPassword` |
-| T2 | Attacker with storage write access plants a weak vault | Blobs with N < 2¹⁴, r < 8 or p < 1 are refused; versioned associated data | `vault.ts#isBlob` |
+| T1 | Someone copies the browser profile and brute-forces the vault offline | scrypt N=2¹⁷ (about 128 MiB per guess) → HKDF → AES-256-GCM, 32-byte salt; plaintext padded to 256 bytes so the length doesn't reveal the phrase size; password rules (≥ 10 characters, mixed classes, no common words) | `vault.ts`, `security.ts#checkPassword` |
+| T2 | Attacker with storage write access plants a weak, oversized or tampered vault | KDF parameters must be N ∈ [2¹⁷, 2¹⁸] (power of two), r = 8, p ∈ [1, 4], for v1 and v2 alike; salt, IV, commitment and ciphertext lengths are checked before the KDF runs; every v2 header field is authenticated as associated data; key commitment checked in constant time | `vault.ts#isVaultBlob` |
 | T3 | Password guessing through the UI | Exponential back-off after 3 failures, capped at 15 min | `vault.ts#recordUnlockFailure` |
 | T4 | Unattended unlocked wallet | 5-min idle auto-lock wipes the seed; manual "Lock wallet now" | `session.ts` |
 | T5 | Key material lingering in memory | Seed only in module scope (never React state); per-signature derivation; `fill(0)` in `finally` | `session.ts`, `keyring.ts#withPrivateKey` |
 | T6 | Shoulder-surfing or screen capture of the phrase | Blurred until tapped; re-entering the password is required to show it again | `Onboarding.tsx`, `Settings.tsx` |
 | T7 | Clipboard sniffing of the phrase | No copy for the phrase anywhere | UI |
-| T8 | Malicious or compromised swap API | Quote validator: router allow-list, own-address delivery, echo match, chain id, exact approval, slippage floor, 60 s expiry, price impact; re-validated at signing; quote pinned | `swap/validate.ts`, `backend/live.ts` |
+| T8 | Malicious or compromised swap API | Quote validator: router allow-list, own-address delivery, echo match, chain id, exact approval, slippage floor, 60 s expiry, price impact, native-fee limits, Bitcoin deposit address and memo destination. Every check runs against the wallet's own stored request (`quote.request`), never the API echo. At signing, the request must also name the signer's own addresses. | `swap/validate.ts`, `backend/live.ts` |
 | T9 | Unlimited-approval drains | Approvals are always for the exact amount and only to the verified router | `chains/evm.ts#evmApproveRequest`, validator |
-| T10 | Third-party Solana transaction that drains the account or requires other signers | Fee payer must be this wallet and it must be the only required signer | `chains/solana.ts#signSerializedTransaction` |
+| T10 | Third-party Solana transaction that drains the account or requires other signers | Fee payer must be this wallet and it must be the only required signer. The signed transaction is simulated, and it is refused if the owner would lose more SOL than the swap amount + 0.05 SOL, or more of the source token than the swap amount | `chains/solana.ts#signSerializedTransaction`, `#solanaSimulateOutflow`, `backend/live.ts` |
 | T11 | Malicious PSBT | Every input must be the wallet's own script; external outputs ≤ quoted amount; fee ≤ 100k sats | `backend/live.ts#signBtcPsbt` |
 | T12 | Fee-rate manipulation (Bitcoin) | Refuses > 500 sat/vB | `chains/bitcoin.ts#buildBtcTx` |
 | T13 | Typos or wrong-network addresses | EIP-55 checksum, base58 + length (+ curve) check, bech32 mainnet decode; zero address refused | `security.ts#validateAddress` |
@@ -110,3 +110,6 @@ Stated plainly, so nobody is surprised:
 6. **Memory wiping is best-effort** in JavaScript: strings are immutable and garbage-collected.
 7. **Single address per chain.** There is no address rotation for Bitcoin privacy.
 8. **The lockout counter is client-side** and can be cleared by anyone with storage access. The scrypt cost is the real protection.
+9. **Solana drain check covers the main account and the source token's associated account only.** Simulation results come from the RPC, which is trusted for this check. SPL tokens held in other accounts aren't watched.
+10. **PSBT OP_RETURN memos aren't checked** against the destination (only the non-PSBT Bitcoin path is). EVM swap gas limits come from LI.FI unchecked.
+11. **Pure-JavaScript KDF.** scrypt runs in JavaScript (no WebAssembly, so the CSP needs no `'wasm-unsafe-eval'`). An attacker running native code guesses somewhat faster than the browser computes. Argon2id was considered, but in pure JavaScript it costs about 5× more unlock time for similar attack cost.
