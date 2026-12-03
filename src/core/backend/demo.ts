@@ -9,6 +9,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { base58 } from '@scure/base';
 import { getChain, lifiTokenAddress, TOKENS, tokenKey, type Token } from '../chains/registry';
 import { LIFI_DIAMOND } from '../swap/validate';
+import { encodeLifiBridgeCall, encodeLifiSwapCall, NON_EVM_RECEIVER } from '../swap/lifiCalldata';
 import type { QuoteRequest, SwapProgress, SwapQuote, SwapTx } from '../swap/types';
 import type { Backend, Holding, Prices } from './types';
 import { poolAddressFor } from '../launch/plan';
@@ -93,7 +94,15 @@ export const createDemoBackend = (): Backend => {
       const toAmountMin = (toAmount * BigInt(Math.round((1 - req.slippage) * 1e6))) / 1_000_000n;
       let tx: SwapTx;
       if (fromC.family === 'evm') {
-        tx = { kind: 'evm', chainId: fromC.evmChainId!, to: LIFI_DIAMOND, data: '0x4630a0d8', value: req.from.address ? 0n : req.fromAmount };
+        // Calldata shaped like the real Diamond call, so it goes through the same decoder checks.
+        const data = fromC.id === toC.id
+          ? encodeLifiSwapCall(req.toAddress, toAmountMin)
+          : encodeLifiBridgeCall({
+            bridge: r.name.toLowerCase(), sendingAssetId: lifiTokenAddress(req.from),
+            receiver: toC.family === 'evm' ? req.toAddress : NON_EVM_RECEIVER,
+            minAmount: req.fromAmount, destinationChainId: BigInt(toC.lifiId), hasSourceSwaps: false, hasDestinationCall: false,
+          }, toC.family === 'solana' ? bytesToHex(base58.decode(req.toAddress)) : toC.family === 'bitcoin' ? bytesToHex(new TextEncoder().encode(req.toAddress)) : '0x');
+        tx = { kind: 'evm', chainId: fromC.evmChainId!, to: LIFI_DIAMOND, data, value: req.from.address ? 0n : req.fromAmount };
       } else if (fromC.family === 'solana') {
         tx = { kind: 'solana', base64: 'AQ==' };
       } else {

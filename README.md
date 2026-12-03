@@ -41,15 +41,15 @@ The aggregator API counts as **untrusted input**. A quote can only be signed whe
 
 - The chains, tokens and amount in the quote match what you asked for.
 - Both the sender and the recipient are **your own** addresses.
-- The EVM transaction targets the verified LI.FI Diamond (`0x1231DEB6…4EaE`) on the correct chain id.
+- The EVM transaction targets the verified LI.FI Diamond (`0x1231DEB6…4EaE`) on the correct chain id, and its calldata is decoded: the receiver, destination chain, asset and on-chain minimum inside it must match too. Gas limits over 3M are refused, and network fees are capped per chain before signing.
 - An ERC-20 approval goes to that same verified contract and covers **the exact amount only**. The wallet never grants unlimited approvals.
 - The guaranteed minimum output respects your slippage setting.
 - The quote is less than 60 seconds old. The wallet re-checks at signing time.
 - Price impact plus fees: above 5% you must acknowledge a warning, and above 15% the swap is blocked.
-- Solana: the wallet only signs if it is the fee payer and the only required signer, and it simulates the signed transaction first: it is not sent if it would take more SOL or tokens than the swap amount (plus a small fee allowance).
+- Solana: the wallet only signs if it is the fee payer and the only required signer, and it simulates the signed transaction first: it is not sent if it would take more SOL or source tokens than the swap amount (plus a small fee allowance), any other token, or control of any of your accounts.
 - Bitcoin deposits: the deposit address must be a valid mainnet address, and a bridge memo must name your destination address.
 - Checks always compare against the request the wallet sent, never against fields the API echoes back. That holds at review, after a refresh, and again at signing, when the request must also name this wallet's own addresses.
-- Bitcoin PSBTs: every input must belong to this wallet, outgoing value can't exceed the quote, and the fee is bounded.
+- Bitcoin PSBTs: every input must belong to this wallet, outgoing value can't exceed the quote, the fee is bounded, and any OP_RETURN memo must name your destination.
 
 ## Launch a memecoin (Solana)
 

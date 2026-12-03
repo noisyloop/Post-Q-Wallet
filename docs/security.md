@@ -29,7 +29,8 @@ This document states what the wallet defends against, how, where in the code, an
 | T8 | Malicious or compromised swap API | Quote validator: router allow-list, own-address delivery, echo match, chain id, exact approval, slippage floor, 60 s expiry, price impact, native-fee limits, Bitcoin deposit address and memo destination. Every check runs against the wallet's own stored request (`quote.request`), never the API echo. At signing, the request must also name the signer's own addresses. | `swap/validate.ts`, `backend/live.ts` |
 | T9 | Unlimited-approval drains | Approvals are always for the exact amount and only to the verified router | `chains/evm.ts#evmApproveRequest`, validator |
 | T10 | Third-party Solana transaction that drains the account or requires other signers | Fee payer must be this wallet and it must be the only required signer. The signed transaction is simulated, and it is refused if the owner would lose more SOL than the swap amount + 0.05 SOL, or more of the source token than the swap amount | `chains/solana.ts#signSerializedTransaction`, `#solanaSimulateOutflow`, `backend/live.ts` |
-| T11 | Malicious PSBT | Every input must be the wallet's own script; external outputs ≤ quoted amount; fee ≤ 100k sats | `backend/live.ts#signBtcPsbt` |
+| T11 | Malicious PSBT | Every input must be the wallet's own script; external outputs ≤ quoted amount; fee ≤ 100k sats; every OP_RETURN must name the destination | `backend/live.ts#signBtcPsbt` |
+| T11b | Malicious RPC inflating EVM fees | Every EVM transaction is prepared, then refused before signing if gas × max fee per gas exceeds a per-chain ceiling (0.05 ETH on Ethereum, 0.005 ETH on L2s, 50 POL, 0.02 BNB, 0.5 AVAX); prepared `to`, `value`, `data` and chain id must match the request | `chains/evm.ts#evmSendRaw`, `registry.ts#maxNetworkFee` |
 | T12 | Fee-rate manipulation (Bitcoin) | Refuses > 500 sat/vB | `chains/bitcoin.ts#buildBtcTx` |
 | T13 | Typos or wrong-network addresses | EIP-55 checksum, base58 + length (+ curve) check, bech32 mainnet decode; zero address refused | `security.ts#validateAddress` |
 | T14 | Address poisoning | First-6/last-4 look-alike match against history, with a required acknowledgement | `security.ts#looksLikePoisoned`, `Send.tsx` |
@@ -105,11 +106,10 @@ Stated plainly, so nobody is surprised:
 1. **Unaudited code.** Commission an independent audit before holding significant value.
 2. **Live paths are untested against mainnet** from the build environment. Encoding is verified offline, but RPC behaviour, LI.FI response shapes and program acceptance have not been exercised.
 3. **Browser-extension threat.** A malicious extension with access to this origin can read the DOM, including the password field and the revealed phrase. A dedicated browser profile, or a future extension or native build, reduces this.
-4. **RPC-chosen fees on EVM.** viem fetches fee parameters from the RPC. A malicious RPC could inflate them. A future improvement is to cap fees against independent estimates and show them on the review screen.
-5. **Swap calldata isn't decoded** (see [cross-chain-swaps.md](cross-chain-swaps.md#what-the-validator-cannot-see)).
+4. **RPC-chosen fees on EVM are capped, not independently estimated.** A malicious RPC can still push fees up to the per-chain ceiling. Fees aren't shown on the review screen yet.
+5. **Swap calldata is only partly decoded.** Receiver, destination chain, asset and minimum are checked from the shared LI.FI header; bridge-specific data for non-EVM destinations is only searched for your address (see [cross-chain-swaps.md](cross-chain-swaps.md#what-the-validator-cannot-see)).
 6. **Memory wiping is best-effort** in JavaScript: strings are immutable and garbage-collected.
 7. **Single address per chain.** There is no address rotation for Bitcoin privacy.
 8. **The lockout counter is client-side** and can be cleared by anyone with storage access. The scrypt cost is the real protection.
-9. **Solana drain check covers the main account and the source token's associated account only.** Simulation results come from the RPC, which is trusted for this check. SPL tokens held in other accounts aren't watched.
-10. **PSBT OP_RETURN memos aren't checked** against the destination (only the non-PSBT Bitcoin path is). EVM swap gas limits come from LI.FI unchecked.
-11. **Pure-JavaScript KDF.** scrypt runs in JavaScript (no WebAssembly, so the CSP needs no `'wasm-unsafe-eval'`). An attacker running native code guesses somewhat faster than the browser computes. Argon2id was considered, but in pure JavaScript it costs about 5× more unlock time for similar attack cost.
+9. **The Solana drain check trusts the RPC's simulation.** It covers every token account the wallet owns (up to 63), but a malicious RPC could report false results. Wallets with more token accounts can't use Solana swaps.
+10. **Pure-JavaScript KDF.** scrypt runs in JavaScript (no WebAssembly, so the CSP needs no `'wasm-unsafe-eval'`). An attacker running native code guesses somewhat faster than the browser computes. Argon2id was considered, but in pure JavaScript it costs about 5× more unlock time for similar attack cost.

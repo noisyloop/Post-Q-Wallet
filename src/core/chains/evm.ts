@@ -46,11 +46,32 @@ export interface EvmTxRequest {
   gas?: bigint;
 }
 
-/** Signs locally with a short-lived key and broadcasts the raw transaction. */
+/** Refuse fee parameters whose worst case exceeds the chain's fee ceiling. */
+export const checkNetworkFee = (chainId: string, gas: bigint, maxFeePerGas: bigint): void => {
+  const cap = getChain(chainId).maxNetworkFee;
+  if (cap === undefined) throw new Error(`No fee ceiling configured for ${chainId}`);
+  if (gas <= 0n || maxFeePerGas <= 0n) throw new Error('Invalid network fee parameters');
+  if (gas * maxFeePerGas > cap) {
+    throw new Error(`Network fee could reach ${Number(gas * maxFeePerGas) / 1e18} ${getChain(chainId).nativeSymbol}, above this wallet's limit — try again later`);
+  }
+};
+
+/**
+ * Signs locally with a short-lived key and broadcasts the raw transaction.
+ * Fee parameters are filled in from the RPC, then capped before signing.
+ */
 export const evmSendRaw = async (priv: Uint8Array, req: EvmTxRequest): Promise<Hex> => {
   const account = privateKeyToAccount(bytesToHex(priv));
-  const wallet = createWalletClient({ account, chain: viemChain(req.chainId), transport: http(getChain(req.chainId).rpcUrl) });
-  return wallet.sendTransaction({ to: req.to, data: req.data, value: req.value ?? 0n, gas: req.gas, chain: viemChain(req.chainId) });
+  const chain = viemChain(req.chainId);
+  const wallet = createWalletClient({ account, chain, transport: http(getChain(req.chainId).rpcUrl, { timeout: 15_000 }) });
+  const prepared = await wallet.prepareTransactionRequest({ to: req.to, data: req.data, value: req.value ?? 0n, gas: req.gas, chain });
+  const perGas = prepared.maxFeePerGas ?? prepared.gasPrice;
+  if (prepared.gas === undefined || perGas === undefined) throw new Error('RPC returned no fee parameters');
+  if (prepared.chainId !== chain.id || prepared.to?.toLowerCase() !== req.to.toLowerCase() ||
+    (prepared.value ?? 0n) !== (req.value ?? 0n) || (prepared.data ?? '0x') !== (req.data ?? '0x')) throw new Error('Prepared transaction does not match the request');
+  checkNetworkFee(req.chainId, prepared.gas, perGas);
+  const signed = await wallet.signTransaction(prepared as Parameters<typeof wallet.signTransaction>[0]);
+  return wallet.sendRawTransaction({ serializedTransaction: signed });
 };
 
 export const evmTransferRequest = (token: Token, to: Address, amount: bigint): EvmTxRequest =>
