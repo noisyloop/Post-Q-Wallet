@@ -92,6 +92,7 @@ export const fetchLifiQuote = async (req: QuoteRequest, signal?: AbortSignal): P
       toAddress: q.action.toAddress,
     },
     fetchedAt: Date.now(),
+    request: { ...req },
   };
 };
 

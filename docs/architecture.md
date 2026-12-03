@@ -18,7 +18,7 @@ flowchart TB
   end
   subgraph Core["src/core — framework-free"]
     Session[session.ts<br/>in-memory seed, auto-lock, Signer]
-    Vault[vault.ts<br/>scrypt + AES-GCM]
+    Vault[vault.ts<br/>scrypt + HKDF + AES-GCM]
     Keyring[keyring.ts<br/>BIP-39/32/44/84, SLIP-10]
     Security[security.ts<br/>address + password checks]
     Backend{{backend/types.ts<br/>Backend interface}}

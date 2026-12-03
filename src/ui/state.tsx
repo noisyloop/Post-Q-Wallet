@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Accounts } from '../core/keyring';
 import {
-  clearVault, decryptVault, encryptVault, loadVault, lockoutRemaining, recordUnlockFailure, resetUnlockFailures, saveVault,
+  clearVault, encryptVault, openVault, loadVault, lockoutRemaining, recordUnlockFailure, resetUnlockFailures, saveVault,
   WrongPasswordError,
 } from '../core/vault';
 import { closeSession, openSession, touchSession } from '../core/session';
@@ -144,18 +144,27 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
     setTab('home');
   }, [onLocked]);
 
+  // One unlock attempt at a time, so parallel guesses can't slip past the lockout check.
+  const unlocking = useRef(false);
+
   const decryptWithThrottle = useCallback(async (password: string): Promise<string> => {
+    if (unlocking.current) throw new Error('Already checking a password');
     const wait = lockoutRemaining(localStorage);
     if (wait > 0) throw new Error(`Too many attempts. Try again in ${Math.ceil(wait / 1000)}s`);
     const blob = loadVault(localStorage);
     if (!blob) throw new Error('No wallet found on this device');
+    unlocking.current = true;
     try {
-      const m = await decryptVault(blob, password);
+      const { secret, upgraded } = await openVault(blob, password);
       resetUnlockFailures(localStorage);
-      return m;
+      // Older vault format or weaker KDF settings: store a re-encrypted copy.
+      if (upgraded) saveVault(localStorage, upgraded);
+      return secret;
     } catch (e) {
       if (e instanceof WrongPasswordError) recordUnlockFailure(localStorage);
       throw e;
+    } finally {
+      unlocking.current = false;
     }
   }, []);
 

@@ -5,7 +5,7 @@ import { PasswordField, ScreenHeader, Sheet, Spinner } from '../components/commo
 import { AUTO_LOCK_MS } from '../../core/session';
 
 const PROTECTIONS = [
-  ['Encrypted vault', 'scrypt (N=2¹⁷) + AES-256-GCM. 256-bit symmetric crypto stays secure against quantum computers.'],
+  ['Encrypted vault', 'scrypt (N=2¹⁷) + HKDF + AES-256-GCM with key commitment and an authenticated header. 256-bit symmetric crypto stays secure against quantum computers.'],
   ['Keys stay local', 'Private keys are derived only at signing time and wiped from memory right after.'],
   ['Auto-lock', 'Seed is erased from memory after 5 minutes of inactivity.'],
   ['Brute-force throttling', 'Exponential back-off after 3 failed unlock attempts.'],

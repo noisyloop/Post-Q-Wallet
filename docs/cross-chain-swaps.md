@@ -56,6 +56,7 @@ The response is mapped into a `SwapQuote` (`src/core/swap/types.ts`):
   - `bitcoin` → `{ psbtHex }` if `data` starts with the PSBT magic `70736274ff`, otherwise `{ to, value, memo }` (vault deposit + OP_RETURN memo)
 - **`echo`**: LI.FI's own `action` fields (chain ids, token addresses, amount, from and to addresses), kept verbatim so the validator can compare them with what the user asked for.
 - **`fetchedAt`**: a local timestamp, used for expiry.
+- **`request`**: a copy of the `QuoteRequest` the wallet sent (tokens, amount, both addresses, slippage), taken from the wallet's own input, never from the response. Every validation of the quote compares against this, including after a refresh on the review sheet and at signing.
 
 Quotes are fetched with a 450 ms debounce after the last keystroke. Each new request aborts the previous one through `AbortController`, so a slow old response can't overwrite a newer one.
 
@@ -73,8 +74,10 @@ Quotes are fetched with a 450 ms debounce after the last keystroke. Each new req
 | Correct network *(EVM)* | `tx.chainId` equals the source chain's EVM id | block |
 | Exact-amount approval only *(EVM, ERC-20 source)* | `approvalAddress` is absent or is the Diamond | block |
 | Native value matches amount *(EVM)* | `tx.value − (native ? fromAmount : 0) ≥ 0` | block |
-| Bridge messaging fee *(EVM, only if extra value > 0)* | Some bridges charge extra native value for cross-chain messaging. For a native-asset source it must be under 3% of the amount; otherwise the extra is just shown. | warn |
+| Bridge messaging fee *(EVM, only if extra value > 0)* | Some bridges charge extra native value for cross-chain messaging. Native-asset source: under 3% is ok, 3–10% warns, 10% or more blocks. Token source: always shown as a warning that needs acknowledgement. | warn / block |
 | Transaction payload present *(Solana / Bitcoin)* | non-empty tx; for memo-style Bitcoin, `value == fromAmount` | block |
+| Valid Bitcoin deposit address *(memo-style Bitcoin)* | `tx.to` decodes as a mainnet address | block |
+| Bridge memo pays your wallet *(memo-style Bitcoin)* | the memo contains the destination address, as text or (in a hex memo) as raw address bytes | block |
 | Price impact acceptable | `1 − toUsd / fromUsd` under 5% is ok, 5–15% warns, 15% or more blocks | warn / block |
 
 The swap screen re-runs the validator every second (`now` ticks). When the visible quote expires and the user isn't reviewing, a new quote is fetched automatically. In the review sheet, an expired quote swaps the hold button for "Quote expired — refresh".
@@ -88,18 +91,18 @@ When the user opens Review, the quote is copied into a separate `active` state, 
 These limits are listed honestly so reviewers can weigh them:
 
 - **EVM calldata isn't decoded.** The validator trusts that the verified LI.FI Diamond contract executes the route its `echo` fields describe. The protection is that the call can only go to that one audited contract, with the exact value, approving the exact amount. A compromised LI.FI *API* could still return calldata for the right contract that encodes a different recipient. The Diamond's on-chain logic is what enforces the route.
-- **Solana transactions are checked structurally** (fee payer = us, sole signer), not instruction by instruction.
-- **Bitcoin memo routes** send to the vault address LI.FI provides. The memo tells THORChain where to deliver. Treat Bitcoin-origin swaps as experimental.
+- **Solana transactions are checked structurally** (fee payer = us, sole signer), not instruction by instruction. Instead, the signed transaction is **simulated** before sending. It is refused if the wallet would lose more SOL than the swap amount + 0.05 SOL, or more of the source SPL token than the swap amount. Only the main account and the source token's associated account are watched.
+- **Bitcoin memo routes** send to the vault address LI.FI provides. The memo tells THORChain where to deliver; the validator requires it to name your destination address, but can't check the vault address itself. PSBT memos aren't checked. Treat Bitcoin-origin swaps as experimental.
 
 Future hardening could decode LI.FI calldata (`BridgeData.receiver`) and Solana instructions, and simulate EVM transactions before signing.
 
 ## 3. Execution (`createLiveBackend().executeSwap`)
 
-1. **Re-validate** with a request rebuilt from the pinned quote. Any blocker throws `Quote failed safety checks — refresh and try again`.
+1. **Re-validate** against `quote.request`, after checking that its from and to addresses are the signer's own. A mismatch throws `Quote does not belong to this wallet`. Any blocker throws `Quote failed safety checks — refresh and try again`.
 2. **EVM source:**
    1. If the source is ERC-20 and `approvalAddress` is set, read `allowance(owner, approvalAddress)`. If it is below `fromAmount`, send `approve(approvalAddress, fromAmount)` (phase `approving`) and wait for the receipt.
    2. Sign and send `{ to, data, value, gas: gasLimit }` (phase `signing`), then wait for the receipt (phase `submitted`). If the transaction reverts, return `failed`.
-3. **Solana source:** base64-decode, `signSerializedTransaction` (fee payer and signer checks above), then `sendTransaction`.
+3. **Solana source:** base64-decode, `signSerializedTransaction` (fee payer and signer checks above), `solanaSimulateOutflow` (spending bound above), then `sendTransaction`.
 4. **Bitcoin source:**
    - **PSBT**: every input's `witnessUtxo.script` must be this wallet's P2WPKH script. The total sent to non-wallet outputs must be no more than `fromAmount`. The fee must be between 0 and 100,000 sats. Then sign, finalise and broadcast.
    - **Memo**: build a fresh transaction: output 1 is `to` ← `value`, output 2 is `OP_RETURN memo` (hex-decoded if the memo is hex, otherwise UTF-8). Change returns to the wallet. Sign and broadcast.

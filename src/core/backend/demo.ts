@@ -97,7 +97,7 @@ export const createDemoBackend = (): Backend => {
       } else if (fromC.family === 'solana') {
         tx = { kind: 'solana', base64: 'AQ==' };
       } else {
-        tx = { kind: 'bitcoin', to: 'bc1qdemo0000000000000000000000000000000vault', value: req.fromAmount, memo: '=:demo' };
+        tx = { kind: 'bitcoin', to: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', value: req.fromAmount, memo: `=:DEMO:${req.toAddress}` };
       }
       return {
         id: `demo-${Date.now()}`,
@@ -114,6 +114,7 @@ export const createDemoBackend = (): Backend => {
           fromAmount: req.fromAmount.toString(), fromAddress: req.fromAddress, toAddress: req.toAddress,
         },
         fetchedAt: Date.now(),
+        request: { ...req },
       } satisfies SwapQuote;
     },
 

@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { base58, base64, hex } from '@scure/base';
 import { findToken, getChain, lifiTokenAddress } from '../src/core/chains/registry';
-import { hasBlocker, hasWarning, LIFI_DIAMOND, validateQuote } from '../src/core/swap/validate';
+import { hasBlocker, hasWarning, LIFI_DIAMOND, memoNamesRecipient, validateQuote } from '../src/core/swap/validate';
+import { createLiveBackend } from '../src/core/backend/live';
+import { associatedTokenAddress, solanaSimulateOutflow } from '../src/core/chains/solana';
 import type { QuoteRequest, SwapQuote } from '../src/core/swap/types';
 import { createDemoBackend } from '../src/core/backend/demo';
 
@@ -28,6 +31,7 @@ const quoteFor = (r: QuoteRequest, over: Partial<SwapQuote> = {}): SwapQuote => 
     fromAddress: r.fromAddress, toAddress: r.toAddress,
   },
   fetchedAt: Date.now(),
+  request: r,
   ...over,
 });
 
@@ -99,4 +103,84 @@ describe('swap quote validation', () => {
       expect(validateQuote(q, r).filter((c) => c.level !== 'ok')).toEqual([]);
     }
   });
+
+  it('validates against the stored request, not the API echo (no self-validation)', () => {
+    const r = req();
+    // A tampered quote whose echo, top-level fields and slippage all agree with each other.
+    const evil = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
+    const q = quoteFor(r, { toAddress: evil, slippage: 0.9, toAmountMin: 1n, echo: { ...quoteFor(r).echo, toAddress: evil } });
+    expect(failing(q, q.request)).toEqual(expect.arrayContaining(['Funds are delivered to your wallet', 'Minimum received within slippage']));
+  });
+
+  it('flags native coin attached to a token swap and blocks oversized native fees', () => {
+    const usdc = req({ from: findToken('arbitrum:0xaf88d065e77c8cC2239327C5EDb3A432268e5831')!, fromAmount: 100n * 10n ** 6n });
+    const q = quoteFor(usdc, { approvalAddress: LIFI_DIAMOND });
+    q.tx = { ...(q.tx as Extract<SwapQuote['tx'], { kind: 'evm' }>), value: 10n ** 18n };
+    const c = validateQuote(q, usdc);
+    expect(c.find((x) => x.label === 'Bridge messaging fee')?.level).toBe('warn');
+
+    const r = req();
+    const big = quoteFor(r);
+    big.tx = { ...(big.tx as Extract<SwapQuote['tx'], { kind: 'evm' }>), value: r.fromAmount * 2n };
+    expect(failing(big, r)).toContain('Bridge messaging fee');
+    const small = quoteFor(r);
+    small.tx = { ...(small.tx as Extract<SwapQuote['tx'], { kind: 'evm' }>), value: r.fromAmount + r.fromAmount / 20n };
+    expect(validateQuote(small, r).find((x) => x.label === 'Bridge messaging fee')?.level).toBe('warn');
+  });
+
+  it('requires a Bitcoin bridge memo to name the destination and a valid deposit address', () => {
+    const r = req({ from: findToken('bitcoin:native')!, to: findToken('ethereum:native')!, fromAmount: 10n ** 6n,
+      fromAddress: 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu', toAddress: EVM });
+    const deposit = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+    const ok = quoteFor(r, { tx: { kind: 'bitcoin', to: deposit, value: r.fromAmount, memo: `=:ETH.ETH:${EVM.toLowerCase()}:0/1/0` } });
+    expect(failing(ok, r)).toEqual([]);
+    const redirected = quoteFor(r, { tx: { kind: 'bitcoin', to: deposit, value: r.fromAmount, memo: '=:ETH.ETH:0x000000000000000000000000000000000000dEaD' } });
+    expect(failing(redirected, r)).toContain('Bridge memo pays your wallet');
+    const badAddr = quoteFor(r, { tx: { kind: 'bitcoin', to: 'bc1qnotanaddress', value: r.fromAmount, memo: `=:ETH.ETH:${EVM}` } });
+    expect(failing(badAddr, r)).toContain('Valid Bitcoin deposit address');
+  });
+
+  it('recognises destination addresses inside hex-encoded memos', () => {
+    expect(memoNamesRecipient(`0x01${EVM.slice(2).toLowerCase()}ff`, EVM)).toBe(true);
+    expect(memoNamesRecipient(`02${hex.encode(base58.decode(SOL))}`, SOL)).toBe(true);
+    expect(memoNamesRecipient('0x0102030405', EVM)).toBe(false);
+  });
 });
+
+describe('live swap execution guards', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('refuses to sign a quote whose request names another wallet', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const r = req();
+    const q = quoteFor(r, { request: { ...r, toAddress: '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM' } });
+    const signer = { accounts: { evm: EVM, solana: SOL, bitcoin: 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu' }, withKey: vi.fn() };
+    await expect(createLiveBackend().executeSwap(q, signer, () => {})).rejects.toThrow(/does not belong/);
+    expect(signer.withKey).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('measures SOL and token outflow of a Solana transaction by simulation', async () => {
+    const mint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const tokenAcct = (amount: bigint) => {
+      const d = new Uint8Array(165);
+      new DataView(d.buffer).setBigUint64(64, amount, true);
+      return { lamports: 2_039_280, data: [base64.encode(d), 'base64'] };
+    };
+    const calls: { method: string; params: unknown[] }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const { method, params } = JSON.parse(init.body);
+      calls.push({ method, params });
+      const result = method === 'getMultipleAccounts'
+        ? { value: [{ lamports: 5_000_000_000, data: ['', 'base64'] }, tokenAcct(1_000_000n)] }
+        : { value: { err: null, accounts: [{ lamports: 4_990_000_000, data: ['', 'base64'] }, tokenAcct(400_000n)] } };
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+    }));
+    const out = await solanaSimulateOutflow(new Uint8Array([1, 2, 3]), SOL, mint);
+    expect(out).toEqual({ lamports: 10_000_000n, tokens: 600_000n });
+    expect(calls[0].params[0]).toEqual([SOL, associatedTokenAddress(SOL, mint)]);
+    expect(calls[1].method).toBe('simulateTransaction');
+  });
+});
+

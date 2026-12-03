@@ -36,6 +36,11 @@ export interface SwapQuote {
     toAddress: string;
   };
   fetchedAt: number;
+  /**
+   * The request as the wallet sent it (never taken from the API response).
+   * Every validation, including the one at signing time, compares against this.
+   */
+  request: QuoteRequest;
 }
 
 export interface QuoteRequest {
